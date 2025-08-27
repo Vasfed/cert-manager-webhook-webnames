@@ -29,7 +29,7 @@ clean:
 
 .PHONY: build
 build:
-	docker build -t "$(IMAGE_NAME):$(IMAGE_TAG)" .
+	docker build --tag="$(IMAGE_NAME):$(IMAGE_TAG)" --platform=linux/amd64 .
 
 .PHONY: rendered-manifest.yaml
 rendered-manifest.yaml: $(OUT)/rendered-manifest.yaml
