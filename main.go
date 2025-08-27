@@ -3,44 +3,45 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"strings"
+	"time"
+
+	"net/http"
+	"net/url"
+	// "github.com/pkg/errors"
+	"golang.org/x/net/publicsuffix"
 
 	extapi "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/client-go/rest"
+	// "k8s.io/client-go/kubernetes"
 
 	"github.com/cert-manager/cert-manager/pkg/acme/webhook/apis/acme/v1alpha1"
 	"github.com/cert-manager/cert-manager/pkg/acme/webhook/cmd"
 )
 
+const (
+	solverName         = "webnames"
+	defaultAPIEndpoint = "https://www.webnames.ru/scripts/json_domain_zone_manager.pl"
+	userAgent          = "cert-manager-webhook-webnames"
+)
+
 var GroupName = os.Getenv("GROUP_NAME")
+var ApiKey = os.Getenv("WEBNAMES_API_KEY")
 
 func main() {
 	if GroupName == "" {
 		panic("GROUP_NAME must be specified")
 	}
 
-	// This will register our custom DNS provider with the webhook serving
-	// library, making it available as an API under the provided GroupName.
-	// You can register multiple DNS provider implementations with a single
-	// webhook, where the Name() method will be used to disambiguate between
-	// the different implementations.
-	cmd.RunWebhookServer(GroupName,
-		&customDNSProviderSolver{},
-	)
+	cmd.RunWebhookServer(GroupName, &customDNSProviderSolver{})
 }
 
-// customDNSProviderSolver implements the provider-specific logic needed to
-// 'present' an ACME challenge TXT record for your own DNS provider.
-// To do so, it must implement the `github.com/cert-manager/cert-manager/pkg/acme/webhook.Solver`
-// interface.
+// implements the `github.com/cert-manager/cert-manager/pkg/acme/webhook.Solver`
 type customDNSProviderSolver struct {
-	// If a Kubernetes 'clientset' is needed, you must:
-	// 1. uncomment the additional `client` field in this structure below
-	// 2. uncomment the "k8s.io/client-go/kubernetes" import at the top of the file
-	// 3. uncomment the relevant code in the Initialize method below
-	// 4. ensure your webhook's service account has the required RBAC role
-	//    assigned to it for interacting with the Kubernetes APIs you need.
-	//client kubernetes.Clientset
+	// client 	   kubernetes.Clientset
+	httpClient *http.Client
 }
 
 // customDNSProviderConfig is a structure that is used to decode into when
@@ -63,8 +64,14 @@ type customDNSProviderConfig struct {
 	// These fields will be set by users in the
 	// `issuer.spec.acme.dns01.providers.webhook.config` field.
 
-	//Email           string `json:"email"`
-	//APIKeySecretRef v1alpha1.SecretKeySelector `json:"apiKeySecretRef"`
+	APIEndpoint    string `json:"apiEndpoint,omitempty"`
+	DomainOverride string `json:"domain_override,omitempty"`
+	// APIKeySecretRef v1alpha1.SecretKeySelector `json:"apiKeySecretRef"`
+}
+
+type webnamesRespose struct {
+	Result  string `json:"result"`
+	Details string `json:"details,omitempty"`
 }
 
 // Name is used as the name for this DNS solver when referencing it on the ACME
@@ -74,7 +81,7 @@ type customDNSProviderConfig struct {
 // within a single webhook deployment**.
 // For example, `cloudflare` may be used as the name of a solver.
 func (c *customDNSProviderSolver) Name() string {
-	return "my-custom-solver"
+	return solverName
 }
 
 // Present is responsible for actually presenting the DNS record with the
@@ -88,11 +95,11 @@ func (c *customDNSProviderSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 		return err
 	}
 
-	// TODO: do something more useful with the decoded configuration
-	fmt.Printf("Decoded configuration %v", cfg)
+	fmt.Printf("Decoded configuration %#v\n", cfg)
 
-	// TODO: add code that sets a record in the DNS provider's console
-	return nil
+	fmt.Printf("Handling request: %#v\n", ch)
+
+	return c.callAPI(cfg, ch.ResolvedFQDN, ch.Key, "add")
 }
 
 // CleanUp should delete the relevant TXT record from the DNS provider console.
@@ -102,8 +109,12 @@ func (c *customDNSProviderSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 // This is in order to facilitate multiple DNS validations for the same domain
 // concurrently.
 func (c *customDNSProviderSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
-	// TODO: add code that deletes a record from the DNS provider's console
-	return nil
+	cfg, err := loadConfig(ch.Config)
+	if err != nil {
+		return err
+	}
+
+	return c.callAPI(cfg, ch.ResolvedFQDN, ch.Key, "delete")
 }
 
 // Initialize will be called when the webhook first starts.
@@ -116,22 +127,29 @@ func (c *customDNSProviderSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
 // The stopCh can be used to handle early termination of the webhook, in cases
 // where a SIGTERM or similar signal is sent to the webhook process.
 func (c *customDNSProviderSolver) Initialize(kubeClientConfig *rest.Config, stopCh <-chan struct{}) error {
-	///// UNCOMMENT THE BELOW CODE TO MAKE A KUBERNETES CLIENTSET AVAILABLE TO
-	///// YOUR CUSTOM DNS PROVIDER
+	// cl, err := kubernetes.NewForConfig(kubeClientConfig)
+	// if err != nil {
+	// 	return err
+	// }
 
-	//cl, err := kubernetes.NewForConfig(kubeClientConfig)
-	//if err != nil {
-	//	return err
-	//}
-	//
-	//c.client = cl
+	// c.client = cl
 
-	///// END OF CODE TO MAKE KUBERNETES CLIENTSET AVAILABLE
+	if c.httpClient == nil {
+		c.httpClient = &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				TLSHandshakeTimeout:   10 * time.Second,
+				IdleConnTimeout:       30 * time.Second,
+				MaxIdleConns:          10,
+				MaxIdleConnsPerHost:   2,
+				ResponseHeaderTimeout: 10 * time.Second,
+			},
+		}
+	}
+
 	return nil
 }
 
-// loadConfig is a small helper function that decodes JSON configuration into
-// the typed config struct.
 func loadConfig(cfgJSON *extapi.JSON) (customDNSProviderConfig, error) {
 	cfg := customDNSProviderConfig{}
 	// handle the 'base case' where no configuration has been provided
@@ -142,5 +160,112 @@ func loadConfig(cfgJSON *extapi.JSON) (customDNSProviderConfig, error) {
 		return cfg, fmt.Errorf("error decoding solver config: %v", err)
 	}
 
+	if cfg.APIEndpoint == "" {
+		cfg.APIEndpoint = defaultAPIEndpoint
+	}
+
 	return cfg, nil
+}
+
+func (c *customDNSProviderSolver) apiKeyForDomain(domain string) (string, error) {
+	return ApiKey, nil
+}
+
+func (c *customDNSProviderSolver) prepareRequestParams(cfg customDNSProviderConfig, fqdn, value, action string) (string, error) {
+	domain := cfg.DomainOverride
+	if domain == "" {
+		domain = fqdn
+	}
+
+	// normalize
+	domain = strings.TrimSuffix(domain, ".")
+
+	targetSLD, err := publicsuffix.EffectiveTLDPlusOne(domain)
+	if err != nil {
+		return "", err
+	}
+
+	targetFqdn := domain
+	if targetFqdn == targetSLD {
+		// only SLD is overriden, need to take subdomain from challenge
+		challengeDomain := strings.TrimSuffix(fqdn, ".")
+		// TODO: use ch.ResolvedZone ?
+		challengeSLD, err := publicsuffix.EffectiveTLDPlusOne(challengeDomain)
+		if err != nil {
+			return "", err
+		}
+		if challengeSLD == challengeDomain {
+			return "", fmt.Errorf("Challenge domain is SLD: %s", fqdn)
+		}
+		challengeSubdomain := strings.TrimSuffix(challengeDomain, "."+challengeSLD)
+		targetFqdn = challengeSubdomain + "." + targetSLD
+	}
+
+	apiKey, err := c.apiKeyForDomain(targetSLD)
+	if err != nil {
+		return "", err
+	}
+
+	params := url.Values{}
+	params.Add("apikey", apiKey)
+	params.Add("domain", targetSLD)
+	params.Add("type", "TXT")
+	params.Add("record", fmt.Sprintf("%s:%s", targetFqdn, value))
+	params.Add("action", action)
+	return params.Encode(), nil
+}
+
+func MaskAPIKey(data string) string {
+	v, err := url.ParseQuery(data)
+	if err != nil {
+		return "~~REDACTED~parse~error~~"
+	}
+	if v.Has("apikey") {
+		v.Set("apikey", "~masked~")
+	}
+	return v.Encode()
+}
+
+func (c *customDNSProviderSolver) callAPI(cfg customDNSProviderConfig, fqdn, value, action string) error {
+	params, err := c.prepareRequestParams(cfg, fqdn, value, action)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequest("POST", cfg.APIEndpoint, strings.NewReader(params))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	fmt.Printf("Sending req %s with %#v\n", cfg.APIEndpoint, MaskAPIKey(params))
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("API returned %d: %s", resp.StatusCode, string(body))
+	}
+
+	// errors are also retuned with 200 :(
+	// like 200 OK {"result":"ERROR","details":"zone_manager_unavailable"}
+	// success is application/x-json {"details":1,"result":"OK"}
+
+	fmt.Printf("req result code: %d content-type %s body: %s\n", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+
+	respPayload := webnamesRespose{}
+	if err := json.Unmarshal(body, &respPayload); err != nil {
+		return fmt.Errorf("error decoding api response: %v", err)
+	}
+
+	if respPayload.Result != "OK" {
+		return fmt.Errorf("api response is not OK: %s", body)
+	}
+
+	return nil
 }

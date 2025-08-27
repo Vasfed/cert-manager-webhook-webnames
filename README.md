@@ -42,8 +42,6 @@ When implementing your webhook, you should set the `groupName` in the
 you - as the webhook-author - own. It should not need to be adjusted by the users of
 your chart.
 
-### Creating your own repository
-
 ### Running the test suite
 
 All DNS providers **must** run the DNS01 provider conformance testing suite,
@@ -57,8 +55,5 @@ An example Go test file has been provided in [main_test.go](https://github.com/c
 You can run the test suite with:
 
 ```bash
-$ TEST_ZONE_NAME=example.com. make test
+  TEST_ZONE_NAME=example.com. WEBNAMES_API_KEY=yourkey make test
 ```
-
-The example file has a number of areas you must fill in and replace with your
-own options in order for tests to pass.
