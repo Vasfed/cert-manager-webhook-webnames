@@ -71,7 +71,7 @@ type customDNSProviderConfig struct {
 
 type webnamesRespose struct {
 	Result  string `json:"result"`
-	Details string `json:"details,omitempty"`
+	// Details string `json:"details,omitempty"` // field has different types, not used -> do not unmarshal
 }
 
 // Name is used as the name for this DNS solver when referencing it on the ACME
@@ -153,11 +153,10 @@ func (c *customDNSProviderSolver) Initialize(kubeClientConfig *rest.Config, stop
 func loadConfig(cfgJSON *extapi.JSON) (customDNSProviderConfig, error) {
 	cfg := customDNSProviderConfig{}
 	// handle the 'base case' where no configuration has been provided
-	if cfgJSON == nil {
-		return cfg, nil
-	}
-	if err := json.Unmarshal(cfgJSON.Raw, &cfg); err != nil {
-		return cfg, fmt.Errorf("error decoding solver config: %v", err)
+	if cfgJSON != nil {
+		if err := json.Unmarshal(cfgJSON.Raw, &cfg); err != nil {
+			return cfg, fmt.Errorf("error decoding solver config: %v", err)
+		}
 	}
 
 	if cfg.APIEndpoint == "" {

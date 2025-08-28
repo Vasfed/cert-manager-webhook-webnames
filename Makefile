@@ -31,6 +31,10 @@ clean:
 build:
 	docker build --tag="$(IMAGE_NAME):$(IMAGE_TAG)" --platform=linux/amd64 .
 
+.PHONY: push
+push:
+	docker push "$(IMAGE_NAME):$(IMAGE_TAG)"
+
 .PHONY: rendered-manifest.yaml
 rendered-manifest.yaml: $(OUT)/rendered-manifest.yaml
 
